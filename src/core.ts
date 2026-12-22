@@ -52,12 +52,8 @@ export function expandHome(input: string): string {
 	return input;
 }
 
-export function stripAtPrefix(input: string): string {
-	return input.startsWith("@") ? input.slice(1) : input;
-}
-
 export function resolveUserPath(input: string, cwd: string): string {
-	const cleaned = expandHome(stripAtPrefix(input.trim()));
+	const cleaned = expandHome(input.trim());
 	return isAbsolute(cleaned) ? resolve(cleaned) : resolve(cwd, cleaned);
 }
 

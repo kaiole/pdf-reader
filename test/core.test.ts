@@ -3,8 +3,14 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { documentId, findPdfs, formatExtractedPages, formatSearchResults, getOutline, indexOnePdf, parseOutlineNode, parsePageLabels, parsePageSpec, readCachedPages, hasFreshPageCache, resolveReferenceInternal, runCommand, truncateToolText } from "../src/core";
+import { documentId, findPdfs, formatExtractedPages, formatSearchResults, getOutline, indexOnePdf, parseOutlineNode, parsePageLabels, parsePageSpec, readCachedPages, hasFreshPageCache, resolveReferenceInternal, resolveUserPath, runCommand, truncateToolText } from "../src/core";
 import { boundedToolResult } from "../src/tools";
+
+test("PDF paths preserve a literal leading @ in file and directory names", () => {
+  const cwd = tmpdir();
+  assert.equal(resolveUserPath("@notes.pdf", cwd), join(cwd, "@notes.pdf"));
+  assert.equal(resolveUserPath("@papers/book.pdf", cwd), join(cwd, "@papers", "book.pdf"));
+});
 
 test("page specs reject pathological, excessive, and out-of-range ranges", () => {
   assert.throws(() => parsePageSpec("1-999999999", 10), /Pathological/);

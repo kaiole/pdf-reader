@@ -52,7 +52,7 @@ Enabling OCR exposes `pdf_ocr`; enabling images exposes `pdf_extract_images`. Th
 
 ## Requirements
 
-Tested with Pi 1.10.0. Use Node.js 22.19+ with built-in `node:sqlite` and SQLite FTS5. Pi supplies the peers `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai` and `typebox`; no local npm install is needed to load the extension in Pi.
+Tested with Pi 1.11.0. Use Node.js 22.19+ with built-in `node:sqlite` and SQLite FTS5. Pi supplies the peers `@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai` and `typebox`; no local npm install is needed to load the extension in Pi.
 
 | Package | Binaries on `PATH` | Purpose |
 | --- | --- | --- |
