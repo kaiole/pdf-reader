@@ -44,11 +44,10 @@ Enabling OCR exposes `pdf_ocr`; enabling images exposes `pdf_extract_images`. Th
 
 ## Structure
 
-- `index.ts` — Pi extension entry point.
-- `src/tools.ts` — core/compatibility tools and maintenance commands.
-- `src/core.ts` — PDF/cache/search/render/OCR backend helpers.
-- `src/index-db.ts` — transactional SQLite FTS5 index.
-- `src/constants.ts` / `src/types.ts` — limits and shared types.
+- [Extension entry](index.ts) → [tool selection, compatibility and commands](src/tools.ts) · [tool tests](test/tools.test.ts).
+- [Page resolution, extraction, search, rendering and OCR](src/core.ts) · [backend tests](test/core.test.ts).
+- [Transactional SQLite FTS5 index](src/index-db.ts) · [index tests](test/index-db.test.ts).
+- [Limits](src/constants.ts) and [shared types](src/types.ts). See [storage and correctness](#storage-and-correctness) before changing cache identity or bounds.
 
 ## Requirements
 
