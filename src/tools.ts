@@ -52,6 +52,7 @@ import {
 	readCatalog,
 	runCommand,
 } from "./core";
+import { markCacheUsed } from "./cache";
 import { recordSqliteFailure, sqliteDocumentStates } from "./index-db";
 import type { CatalogDocument, ResolvedReference, TextQuality } from "./core";
 
@@ -606,8 +607,10 @@ export function registerPdfTools(pi: ExtensionAPI) {
 				});
 			}
 			if (await sourceFingerprint(path) !== fingerprint) throw new Error(`PDF changed while extracting images; artifact was not published: ${path}`);
+			await markCacheUsed(dir);
 			await rename(tempDir, dir).catch(async (error) => {
-				if (!(["EEXIST", "ENOTEMPTY"].includes(error?.code)) || !(await exists(dir))) throw error;
+				if (!(["EEXIST", "ENOTEMPTY"].includes(error?.code))) throw error;
+				if (!(await exists(dir))) return rename(tempDir, dir);
 				await rm(tempDir, { recursive: true, force: true });
 			});
 			const imagePaths = [...imagePathsSet].sort();

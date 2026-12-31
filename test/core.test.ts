@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { documentId, findPdfs, formatExtractedPages, formatSearchResults, getOutline, indexOnePdf, parseOutlineNode, parsePageLabels, parsePageSpec, readCachedPages, hasFreshPageCache, resolveReferenceInternal, resolveUserPath, runCommand, truncateToolText } from "../src/core";
+import { cacheRoot, documentId, findPdfs, formatExtractedPages, formatSearchResults, getOutline, indexOnePdf, parseOutlineNode, parsePageLabels, parsePageSpec, readCachedPages, hasFreshPageCache, resolveReferenceInternal, resolveUserPath, runCommand, truncateToolText } from "../src/core";
 import { boundedToolResult } from "../src/tools";
+import { pdfFixture } from "./fixture";
 
 test("PDF paths preserve a literal leading @ in file and directory names", () => {
   const cwd = tmpdir();
@@ -35,8 +36,8 @@ test("qpdf page labels map roman front matter and decimal body", () => {
   ] }, 2), [{ page: 1, label: "front-i" }, { page: 2, label: "App-1" }]);
 });
 
-test("reference resolution distinguishes explicit PDF pages from labels", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-pdf-ref-"));
+test("reference resolution distinguishes explicit PDF pages from labels", async (t) => {
+  const dir = await pdfFixture(t);
   const path = join(dir, "fixture.pdf");
   await writeFile(path, "generated fixture");
   const pi = { exec: async (command: string) => {
@@ -90,8 +91,8 @@ test("production formatters retain page citations", () => {
   assert.match(formatSearchResults("needle", [{ path: "book.pdf", page: 3, snippet: "needle" }], 1, 0), /book\.pdf :: PDF page 3/);
 });
 
-test("missing library root is an explicit failure and valid empty root is empty", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-pdf-test-"));
+test("missing library root is an explicit failure and valid empty root is empty", async (t) => {
+  const dir = await pdfFixture(t);
   assert.deepEqual(await findPdfs(dir), []);
   await assert.rejects(findPdfs(join(dir, "missing")), /missing or unreadable/);
   await mkdir(join(dir, "nested"));
@@ -105,35 +106,36 @@ test("qpdf outline nodes retain nested PDF destinations", () => {
   });
 });
 
-test("concurrent production indexing serializes publication into complete generations", async () => {
-  const home = await mkdtemp(join(tmpdir(), "pi-pdf-index-"));
-  const oldCache = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = home;
-  try {
-    const path = join(home, "source.pdf");
-    await writeFile(path, "stable source");
-    let extraction = 0;
-    const pi = { exec: async (command: string) => {
-      if (command === "pdfinfo") return { stdout: "Pages: 1\nEncrypted: no\n", stderr: "", code: 0 };
-      if (command === "qpdf") return { stdout: '{"outlines":[]}', stderr: "", code: 0 };
-      if (command === "pdftotext") {
-        const value = ++extraction;
-        await new Promise((resolve) => setTimeout(resolve, value === 1 ? 20 : 1));
-        return { stdout: `generation-${value}\f`, stderr: "", code: 0 };
-      }
-      throw new Error(`unexpected ${command}`);
-    } } as any;
-    await Promise.all([indexOnePdf(pi, path, false), indexOnePdf(pi, path, false)]);
-    const pages = await readCachedPages(await documentId(path));
-    assert.equal(pages?.length, 1);
-    assert.match(pages?.[0]?.text ?? "", /^generation-[12]$/);
-  } finally {
-    if (oldCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = oldCache;
-  }
+test("concurrent production indexing serializes publication into complete generations", async (t) => {
+  const dir = await pdfFixture(t);
+  const path = join(dir, "source.pdf");
+  await writeFile(path, "stable source");
+  let extraction = 0;
+  const pi = { exec: async (command: string) => {
+    if (command === "pdfinfo") return { stdout: "Pages: 1\nEncrypted: no\n", stderr: "", code: 0 };
+    if (command === "qpdf") return { stdout: '{"outlines":[]}', stderr: "", code: 0 };
+    if (command === "pdftotext") {
+      const value = ++extraction;
+      await new Promise((resolve) => setTimeout(resolve, value === 1 ? 20 : 1));
+      return { stdout: `generation-${value}\f`, stderr: "", code: 0 };
+    }
+    throw new Error(`unexpected ${command}`);
+  } } as any;
+  await Promise.all([indexOnePdf(pi, path, false), indexOnePdf(pi, path, false)]);
+  const pages = await readCachedPages(await documentId(path));
+  assert.equal(pages?.length, 1);
+  assert.match(pages?.[0]?.text ?? "", /^generation-[12]$/);
+  const pageDir = join(cacheRoot(), "pages");
+  const notes = `${await documentId(path)}.notes.jsonl`;
+  await writeFile(join(pageDir, notes), "not a cache artifact");
+  await indexOnePdf(pi, path, false);
+  const files = await readdir(pageDir);
+  assert.ok(files.includes(notes));
+  assert.equal(files.filter(f => f.endsWith(".jsonl") && f !== notes).length, 2);
 });
 
-test("cache manifest selects one immutable generation and verifies fingerprint", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-pdf-cache-"));
+test("cache manifest selects one immutable generation and verifies fingerprint", async (t) => {
+  const root = await pdfFixture(t);
   const pagesDir = join(root, "pages");
   await mkdir(pagesDir);
   const source = join(root, "source.pdf");
@@ -154,8 +156,8 @@ test("cache manifest selects one immutable generation and verifies fingerprint",
   assert.equal(await hasFreshPageCache("doc", { size: changedStat.size, mtimeMs: sourceStat.mtimeMs }, undefined, root), false);
 });
 
-test("unresolved references stay inside short PDFs and preserve PDF citations", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-pdf-short-"));
+test("unresolved references stay inside short PDFs and preserve PDF citations", async (t) => {
+  const dir = await pdfFixture(t);
   const path = join(dir, "fixture.pdf");
   await writeFile(path, "fixture");
   const pi = { exec: async (command: string) => {

@@ -22,6 +22,7 @@ import {
 	PDF_TEXT_CHUNK_SIZE,
 	SEARCH_PAGE_MATCH_LIMIT,
 } from "./constants";
+import { cacheRoot, markCacheUsed, pageArtifactId, trimPageGenerations } from "./cache";
 import { hasFreshSqliteDocument, replaceSqliteDocument, searchSqliteIndex, sqliteDocumentStates } from "./index-db";
 
 import type {
@@ -57,10 +58,7 @@ export function resolveUserPath(input: string, cwd: string): string {
 	return isAbsolute(cleaned) ? resolve(cleaned) : resolve(cwd, cleaned);
 }
 
-export function cacheRoot(): string {
-	const xdg = process.env.XDG_CACHE_HOME;
-	return xdg ? join(xdg, "pi-pdf") : join(home(), ".cache", "pi-pdf");
-}
+export { cacheRoot };
 
 export function catalogPath(root = cacheRoot()): string {
 	return join(root, "catalog.json");
@@ -684,10 +682,9 @@ export async function readCachedPages(docId: string, root = cacheRoot(), metadat
 	const path = manifest?.dataFile ? join(root, "pages", manifest.dataFile) : pageCachePath(docId, root);
 	try {
 		const content = await readFile(path, "utf8");
-		return content
-			.split(/\r?\n/)
-			.filter(Boolean)
-			.map((line) => JSON.parse(line) as CachedPage);
+		const pages = content.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as CachedPage);
+		if (root === cacheRoot() && pageArtifactId(manifest?.dataFile ?? `${docId}.jsonl`) === docId) await markCacheUsed(path);
+		return pages;
 	} catch {
 		return undefined;
 	}
@@ -701,8 +698,11 @@ export async function cacheOutline(docId: string, fingerprint: string, outline: 
 
 export async function loadCachedOutline(docId: string, fingerprint: string, root = cacheRoot()): Promise<OutlineEntry[] | undefined> {
 	try {
-		const cached = JSON.parse(await readFile(outlineCachePath(docId, root), "utf8"));
-		return cached?.version === CACHE_VERSION && cached?.fingerprint === fingerprint && Array.isArray(cached.outline) ? cached.outline : undefined;
+		const path = outlineCachePath(docId, root);
+		const cached = JSON.parse(await readFile(path, "utf8"));
+		if (cached?.version !== CACHE_VERSION || cached.fingerprint !== fingerprint || !Array.isArray(cached.outline)) return undefined;
+		await markCacheUsed(path);
+		return cached.outline;
 	} catch {
 		return undefined;
 	}
@@ -811,12 +811,7 @@ export async function indexOnePdf(pi: ExtensionAPI, path: string, ocrPoorPages: 
 		await cacheOutline(id, fingerprint, outline);
 		const document = { id, path, title: info.title, pages: info.pages, sizeBytes: info.sizeBytes, mtimeMs: info.mtimeMs, sha256: fingerprint, encrypted: info.encrypted, hasOutline: outline.length > 0, textQuality: estimateTextQuality(sampleTexts.join("\n")), indexed: true, indexedAt: metadata.indexedAt } satisfies CatalogDocument;
 		replaceSqliteDocument(cacheRoot(), document, fingerprint, cachedPages);
-		// Keep the current and immediately previous immutable generations; older
-		// files are no longer reachable after both publications succeeded.
-		const keep = new Set([generation, previousMetadata?.dataFile].filter(Boolean));
-		for (const name of await readdir(dirname(pageCachePath(id)))) {
-			if (name.startsWith(`${id}.`) && name.endsWith(".jsonl") && !keep.has(name)) await rm(join(dirname(pageCachePath(id)), name), { force: true });
-		}
+		await trimPageGenerations(id, generation, previousMetadata?.dataFile);
 		return document;
 	});
 }
@@ -1115,6 +1110,8 @@ export async function renderOnePage(
 	const dir = join(renderDir(docId), fingerprint);
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const finalPath = join(dir, `page-${page}-dpi-${dpi}.png`);
+	// Refresh before checking the hit: a sweep may otherwise win during source validation.
+	await markCacheUsed(finalPath);
 	if (await exists(finalPath)) {
 		if (await sourceFingerprint(path) !== fingerprint) throw new Error(`PDF changed before cached render could be used: ${path}`);
 		return finalPath;
@@ -1157,6 +1154,7 @@ export async function ocrOnePage(
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const safeLanguage = language.replace(/[^a-zA-Z0-9_+-]/g, "_");
 	const textPath = join(dir, `page-${page}-dpi-${dpi}-lang-${safeLanguage}.txt`);
+	await markCacheUsed(textPath);
 	if (await exists(textPath)) {
 		if (await sourceFingerprint(path) !== fingerprint) throw new Error(`PDF changed before cached OCR could be used: ${path}`);
 		return readFile(textPath, "utf8");

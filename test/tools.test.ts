@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 
+import { prunePdfCache } from "../src/cache";
 import { CACHE_VERSION, nowIso, writeCatalog } from "../src/core";
 import { boundedToolResult, parseCommandWords, registerPdfTools } from "../src/tools";
+import { pdfFixture } from "./fixture";
 
 function mockPi() {
 	const tools = new Map<string, any>();
@@ -86,7 +87,8 @@ test("pdf-tools lazily enables and disables optional tools without touching unre
 	assert.match(mock.notifications.at(-1)?.message ?? "", /Usage:/);
 });
 
-test("pdf-index parses status and rejects unknown operations without model output", async () => {
+test("pdf-index parses status and rejects unknown operations without model output", async (t) => {
+	await pdfFixture(t);
 	const mock = mockPi();
 	registerPdfTools(mock.pi);
 	const command = mock.commands.get("pdf-index");
@@ -129,25 +131,18 @@ test("headless commands emit concise stdout", async () => {
 	assert.match(output.join("\n"), /Optional PDF tools:/);
 });
 
-test("pdf-index status never counts missing stale catalog paths as indexed", async () => {
-	const oldCache = process.env.XDG_CACHE_HOME;
-	const root = await mkdtemp(join(tmpdir(), "pi-pdf-status-root-"));
-	const cache = await mkdtemp(join(tmpdir(), "pi-pdf-status-cache-"));
-	process.env.XDG_CACHE_HOME = cache;
-	try {
-		await writeCatalog({ version: CACHE_VERSION, root, generatedAt: nowIso(), documents: [{ id: "missing", path: join(root, "missing.pdf"), pages: 1, sizeBytes: 1, mtimeMs: 1, encrypted: false, hasOutline: false, textQuality: "good", indexed: true, sha256: "stale" }] });
-		const mock = mockPi();
-		registerPdfTools(mock.pi);
-		await mock.commands.get("pdf-index").handler(`status ${JSON.stringify(root)}`, mock.ctx);
-		assert.match(mock.notifications.at(-1)?.message ?? "", /0\/1 fully indexed/);
-		assert.match(mock.notifications.at(-1)?.message ?? "", /missing 1/);
-	} finally {
-		if (oldCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = oldCache;
-	}
+test("pdf-index status never counts missing stale catalog paths as indexed", async (t) => {
+	const root = await pdfFixture(t);
+	await writeCatalog({ version: CACHE_VERSION, root, generatedAt: nowIso(), documents: [{ id: "missing", path: join(root, "missing.pdf"), pages: 1, sizeBytes: 1, mtimeMs: 1, encrypted: false, hasOutline: false, textQuality: "good", indexed: true, sha256: "stale" }] });
+	const mock = mockPi();
+	registerPdfTools(mock.pi);
+	await mock.commands.get("pdf-index").handler(`status ${JSON.stringify(root)}`, mock.ctx);
+	assert.match(mock.notifications.at(-1)?.message ?? "", /0\/1 fully indexed/);
+	assert.match(mock.notifications.at(-1)?.message ?? "", /missing 1/);
 });
 
-test("inspect defaults to no outline and read rejects pages plus section", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-pdf-tools-"));
+test("inspect defaults to no outline and read rejects pages plus section", async (t) => {
+	const dir = await pdfFixture(t);
 	const path = join(dir, "fixture.pdf");
 	await writeFile(path, "fixture");
 	const mock = mockPi();
@@ -171,13 +166,7 @@ test("inspect defaults to no outline and read rejects pages plus section", async
 });
 
 test("chapter reading, rendering and optional OCR retain physical page references", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-pdf-workflow-"));
-	const oldCache = process.env.XDG_CACHE_HOME;
-	process.env.XDG_CACHE_HOME = dir;
-	t.after(async () => {
-		if (oldCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = oldCache;
-		await rm(dir, { recursive: true, force: true });
-	});
+	const dir = await pdfFixture(t);
 	const path = join(dir, "book.pdf");
 	await writeFile(path, "fixture");
 	const mock = mockPi();
@@ -205,6 +194,46 @@ test("chapter reading, rendering and optional OCR retain physical page reference
 	await mock.commands.get("pdf-tools").handler("enable ocr", mock.ctx);
 	const ocr = await run("pdf_ocr", { pages: "4" });
 	assert.match(ocr.content[0].text, /book\.pdf :: OCR PDF page 4 .*\nrecognized text/);
+});
+
+test("reused render, OCR and image outputs survive a sweep even without file reads", async (t) => {
+	const path = join(await pdfFixture(t), "book.pdf");
+	await writeFile(path, "fixture");
+	const mock = mockPi();
+	let renders = 0, ocrRuns = 0;
+	mock.pi.exec = async (command: string, args: string[]) => {
+		if (command === "pdfinfo") return { stdout: "Pages: 1\n" };
+		if (command === "pdftoppm") {
+			renders++;
+			await writeFile(`${args.at(-1)}.png`, "scan");
+		} else if (command === "tesseract") {
+			if (args.includes("--list-langs")) return { stdout: "eng\n" };
+			ocrRuns++;
+			return { stdout: "recognized text" };
+		} else if (command === "pdfimages") {
+			if (!args.includes("-list")) await writeFile(`${args.at(-1)}-000.png`, "figure");
+		} else throw new Error(`unexpected command ${command}`);
+		return { code: 0 };
+	};
+	registerPdfTools(mock.pi);
+	const run = (name: string, params: object) => mock.tools.get(name).execute("id", { path, ...params }, undefined, undefined, mock.ctx);
+	async function outputs() {
+		const render = await run("pdf_render", { page: 1, dpi: 300 });
+		const ocr = await run("pdf_ocr", { pages: "1" });
+		const images = await run("pdf_extract_images", { pages: "1" });
+		const imagePath = render.details.imagePath;
+		const textPath = join(ocr.details.cacheDir, basename(dirname(imagePath)), "page-1-dpi-300-lang-eng.txt");
+		return [imagePath, textPath, images.details.outputDir, images.details.imagePaths[0]] as string[];
+	}
+	const paths = await outputs();
+	const old = new Date(0);
+	for (const file of paths) await utimes(file, old, old);
+	assert.equal((await prunePdfCache({ dryRun: true })).files, 3);
+	assert.deepEqual(await outputs(), paths);
+	assert.equal(renders, 1);
+	assert.equal(ocrRuns, 1);
+	assert.equal((await prunePdfCache()).files, 0);
+	for (const file of paths.slice(0, 3)) assert.ok((await stat(file)).mtimeMs > 0);
 });
 
 test("model-facing remediation never names the inactive index tool", async () => {
